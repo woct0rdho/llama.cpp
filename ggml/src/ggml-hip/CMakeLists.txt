@@ -52,6 +52,7 @@ endif()
 find_package(hip     REQUIRED)
 find_package(hipblas REQUIRED)
 find_package(rocblas REQUIRED)
+find_package(hipcub QUIET)
 
 if (GGML_HIP_RCCL)
     find_package(rccl REQUIRED)
@@ -87,6 +88,11 @@ ggml_add_backend_library(ggml-hip
                          ${GGML_HEADERS_ROCM}
                          ${GGML_SOURCES_ROCM}
                         )
+
+if (hipcub_FOUND)
+    # TheRock installs libhipcxx under include/hipccl; hipCUB's std headers need it on the include path.
+    target_include_directories(ggml-hip PRIVATE ${hipcub_INCLUDE_DIRS})
+endif()
 
 if (GGML_EXL3)
     target_compile_definitions(ggml-hip PRIVATE GGML_USE_EXL3)
