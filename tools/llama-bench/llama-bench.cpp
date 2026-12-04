@@ -358,6 +358,7 @@ struct cmd_params {
     std::vector<llama_load_mode>     load_mode;
     std::vector<llama_lazy_mode>     lazy_mode;
     std::vector<std::string>         ple;
+    std::vector<std::string>         shard;
     std::vector<int>                 main_gpu;
     std::vector<bool>                no_kv_offload;
     std::vector<llama_flash_attn_type> flash_attn;
@@ -405,6 +406,7 @@ static const cmd_params cmd_params_defaults = {
     /* load_mode            */ { LLAMA_LOAD_MODE_AUTO },
     /* lazy_mode            */ { LLAMA_LAZY_MODE_AUTO },
     /* ple                  */ { "" },
+    /* shard                */ {},
     /* main_gpu             */ { 0 },
     /* no_kv_offload        */ { false },
     /* flash_attn           */ { LLAMA_FLASH_ATTN_TYPE_AUTO },
@@ -485,6 +487,7 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  -lm, --load-mode <auto|none|mmap|mlock|mmap+mlock|dio> (default: %s)\n", join(transform_to_str(cmd_params_defaults.load_mode, llama_load_mode_name), ",").c_str());
     printf("  -lzm, --lazy-mode <on|on-direct|auto|off>         (default: %s)\n", join(transform_to_str(cmd_params_defaults.lazy_mode, lazy_mode_str), ",").c_str());
     printf("  --ple <file|none>                                 GGUF with PLE tables to use instead of the model's (default: none)\n");
+    printf("  --shard <file,...>                                extra GGUF shards for the model; a PLE-only shard fills a missing PLE split\n");
     printf("  -embd, --embeddings <0|1>                         (default: %s)\n", join(cmd_params_defaults.embeddings, ",").c_str());
     printf("  -ts, --tensor-split <ts0/ts1/..>                  (default: 0)\n");
     printf("  -ot --override-tensor <tensor name pattern>=<buffer type>;...\n");
@@ -858,6 +861,13 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     }
                 }
                 params.ple.insert(params.ple.end(), p.begin(), p.end());
+            } else if (arg == "--shard") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = string_split<std::string>(argv[i], split_delim);
+                params.shard.insert(params.shard.end(), p.begin(), p.end());
             } else if (arg == "-mg" || arg == "--main-gpu") {
                 if (++i >= argc) {
                     invalid_param = true;
@@ -2377,6 +2387,11 @@ int llama_bench(int argc, char ** argv) {
         auto mparams = inst.to_llama_mparams();
         auto cparams = inst.to_llama_cparams();
 
+        // the server's --shard: extra GGUF shards, e.g. a PLE-only shard for a model whose
+        // last split is absent from disk. common_model_load uses llama_model_load_from_splits.
+        std::vector<std::string> paths_model = { inst.model };
+        paths_model.insert(paths_model.end(), params.shard.begin(), params.shard.end());
+
         bool do_fit = inst.fit_target != cmd_params_defaults.fit_params_target[0] ||
                       inst.fit_min_ctx != cmd_params_defaults.fit_params_min_ctx[0];
 
@@ -2403,7 +2418,7 @@ int llama_bench(int argc, char ** argv) {
             uint32_t n_ctx_needed = std::max<uint32_t>(inst.n_prompt + inst.n_gen + inst.n_depth, inst.fit_min_ctx);
             cparams.n_ctx = std::max(cparams.n_ctx, n_ctx_needed);
 
-            common_fit_params({ inst.model }, &mparams, &cparams,
+            common_fit_params(paths_model, &mparams, &cparams,
                 fit_tensor_split.data(),
                 fit_overrides.data(),
                 margins.data(),
@@ -2418,7 +2433,7 @@ int llama_bench(int argc, char ** argv) {
                 llama_model_free(lmodel);
             }
 
-            lmodel = llama_model_load_from_file(inst.model.c_str(), mparams);
+            lmodel = common_model_load(paths_model, mparams);
             if (lmodel == NULL) {
                 fprintf(stderr, "%s: error: failed to load model '%s'\n", __func__, inst.model.c_str());
                 return 1;
